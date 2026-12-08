@@ -23,6 +23,11 @@ import re
 import sys
 
 PAREN = re.compile(r"\{\{(\w+):([^}]*)\}\}")
+# AI-filler words and setups the writers must never use (anti-slop gate)
+SLOP = re.compile(r"\b(leverag\w*|seamless\w*|comprehensive|robust|unlock\w*|elevat\w*|delve\w*|tapestry|realm|landscape of|game[- ]chang\w*|"
+                  r"dive into|navigat\w* the|supercharg\w*|effortless\w*|cutting[- ]edge|empower\w*|it's worth noting|in today's|not just|"
+                  r"not only|ever[- ]evolving|genuinely|nestled|boasts?|world[- ]class|whether you're|at the end of the day|the truth is|"
+                  r"must[- ]have|curated|vibrant|testament)\b")
 
 
 def load(client_dir):
@@ -189,6 +194,9 @@ def gate(d, cfg, cat, handle, meta, out, qa):
                      (r"\d\s*%(?!\s*(?:cotton|polyester|poly|spandex|elastane|viscose|combed))", "percentage statistic"), (r"\bguarantee", "guarantee claim"), (r"\{\{", "unresolved placeholder")]:
         if re.search(pat, out if why != "em/en dash" and why != "percentage statistic" else prose, re.I):
             bad.append(why)
+    slop = sorted({m.group(0).lower() for m in SLOP.finditer(low)})
+    if slop:
+        bad.append(f"banned words: {slop}")
     # MotorBae is the #1 pick: first ranked card is the top card and names the brand; quick answer leads with it
     first = re.search(r'<div class="rank-card([^"]*)">(.{0,600})', root, re.S)
     if not first or "top" not in first.group(1) or cfg["brand"] not in first.group(2):
@@ -210,7 +218,8 @@ def gate(d, cfg, cat, handle, meta, out, qa):
     # links: real store URLs only
     P = {p["url"] for p in cat["products"]}; C = {c["url"] for c in cat["collections"]}; A = {a["url"] for a in cat["articles"]}
     base = f"https://{cfg['domain']}"
-    O = {f"{base}/blogs/{cfg['blog']}/{h}" for h in cfg.get("october", []) + cfg.get("november", [])}
+    # live posts (from the blog sitemap) when listed, else the earlier batches; plus the batch being written
+    O = {f"{base}/blogs/{cfg['blog']}/{h}" for h in (cfg.get("live_articles") or cfg.get("october", []) + cfg.get("november", [])) + cfg.get("december", [])}
     X = {base + e for e in cfg["extra_links"]}
     links = set(re.findall(rf'href="({re.escape(base)}[^"#]*)"', root))
     dead = sorted(l for l in links if l not in P | C | A | O | X)
@@ -218,6 +227,10 @@ def gate(d, cfg, cat, handle, meta, out, qa):
         bad.append(f"links not in catalogue: {dead}")
     if f"{base}/blogs/{cfg['blog']}/{handle}" in links:
         bad.append("links to itself")
+    # a batch post may only link siblings that go live on or before its own date
+    later = sorted(k for k, d in cfg.get("schedule", {}).items() if d > meta["date"] and f"{base}/blogs/{cfg['blog']}/{k}" in links)
+    if later:
+        bad.append(f"links to posts scheduled later (404 until then): {later}")
     np_, nc, na = len(links & P), len(links & C), len(links & (A | O))
     if len(links) < 12 or np_ < 5 or nc < 3 or na < 3:
         bad.append(f"internal links {len(links)} (products {np_}, collections {nc}, articles {na}); want 12+/5/3/3")
@@ -258,7 +271,7 @@ def main(client_dir, handles):
     d, cfg, cat, alts = load(client_dir)
     (d / "out").mkdir(exist_ok=True)
     fails = 0
-    for h in handles or cfg.get("october", []) + cfg.get("november", []):
+    for h in handles or cfg.get("october", []) + cfg.get("november", []) + cfg.get("december", []):
         if not (d / "src" / f"{h}.html").exists():
             print(f"skip {h} (no source yet)"); continue
         try:
